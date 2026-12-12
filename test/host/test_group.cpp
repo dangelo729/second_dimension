@@ -10,7 +10,10 @@
 // pinned poses; and that arm through a root of scale 0.9 and 1.1, one shape
 // with one 1 px outline at every pose (the outline is derived after the
 // scale), pinned, and a piece of scale 0 left out of its group, even one
-// posed onto (0, 0).
+// posed onto (0, 0). the stamp against its rule a pixel at a time, on random
+// canvases of every width from 1 to 40 and one too wide for its row path,
+// their padding bits set; and the group's two scratch canvases against each
+// piece drawn into each, in canvases of one size and of two.
 
 #include <math.h>
 #include <string.h>
@@ -20,6 +23,7 @@
 #include "SD_Canvas.h"
 #include "SD_Draw.h"
 #include "SD_Group.h"
+#include "SD_Internal.h"  // sdBox: the box the group clears
 #include "SD_Rig.h"
 
 #include "test_common.h"
@@ -621,5 +625,102 @@ void runGroupTests() {
     for (int16_t y = 0; y < kArmH; ++y)
       for (int16_t x = 0; x < kArmW; ++x) touched += r.at(x, y) != 0;
     CHECK(touched == 0, "a group of bones pose() refused drew %ld pixels", touched);
+  }
+
+  // ---- the stamp is its rule, a pixel at a time: random shapes and inks in canvases of every
+  // width from 1 to 40 and one of 300 (wider than the stamp's rows), the buffers' padding bits
+  // set, a target of its own size, boxes inside, at and past the edges ----
+  {
+    long bad = 0, oob = 0, stamps = 0;
+    for (int w = 1; w <= 41; ++w) {
+      const int16_t cw = (int16_t)(w == 41 ? 300 : w), ch = (int16_t)(3 + w % 9);
+      for (int pass = 0; pass < 6; ++pass) {
+        OwnedCanvas sil(cw, ch), ink((int16_t)(cw + (pass == 4 ? 3 : 0)), (int16_t)(ch - (pass == 5 ? 1 : 0)));
+        memset(sil.canvas.buffer(), 0xff, sil.canvas.bytes());   // the padding bits lit
+        memset(ink.canvas.buffer(), 0xff, ink.canvas.bytes());
+        const float fill = pass == 0 ? 0.5f : (pass == 1 ? 0.9f : 0.75f);
+        for (int16_t y = 0; y < ch; ++y)
+          for (int16_t x = 0; x < cw; ++x) sil.canvas.plot(x, y, frand(0.0f, 1.0f) < fill);
+        for (int16_t y = 0; y < ink.canvas.height(); ++y)
+          for (int16_t x = 0; x < ink.canvas.width(); ++x) ink.canvas.plot(x, y, frand(0.0f, 1.0f) < 0.3f);
+        const int16_t tw = (int16_t)(pass == 3 ? (cw > 2 ? cw - 2 : cw) : cw + (pass == 2 ? 2 : 0));
+        const int16_t th = (int16_t)(pass == 3 ? (ch > 1 ? ch - 1 : ch) : ch);
+        OwnedCanvas got(tw, th);
+        checker(got.canvas);
+        Record r(got.canvas);
+        const int x0 = pass < 2 ? -3 : (int)frand(-2.0f, 3.0f), y0 = pass < 2 ? -3 : (int)frand(-2.0f, 2.0f);
+        const int x1 = pass < 2 ? cw + 3 : (int)frand((float)cw - 3.0f, (float)cw + 4.0f);
+        const int y1 = pass < 2 ? ch + 3 : (int)frand((float)ch - 2.0f, (float)ch + 3.0f);
+        sd_stampOutline(r, sil.canvas, ink.canvas, x0, y0, x1, y1);
+        oob += r.oob;
+        ++stamps;
+        for (int y = 0; y < th; ++y)
+          for (int x = 0; x < tw; ++x) {
+            const bool boxed = x >= x0 && x < x1 && y >= y0 && y < y1 && x < cw && y < ch;
+            int want = 0;   // 0 untouched, 1 dark, 2 lit
+            if (boxed && inShape(sil.canvas, x, y)) {
+              const bool edge = !inShape(sil.canvas, x - 1, y) || !inShape(sil.canvas, x + 1, y) ||
+                                !inShape(sil.canvas, x, y - 1) || !inShape(sil.canvas, x, y + 1);
+              want = edge || ink.canvas.pixel((int16_t)x, (int16_t)y) ? 2 : 1;
+            }
+            if (r.at(x, y) != want) ++bad;
+          }
+      }
+    }
+    CHECK(bad == 0 && oob == 0, "the stamp against its rule over %ld stamps: %ld pixels differ, %ld plots outside the target",
+          stamps, bad, oob);
+  }
+
+  // ---- the group's scratch canvases are each piece drawn into each: the arm at pinned poses,
+  // the canvases lit beforehand, against the box cleared a pixel at a time and sd_drawSilhouette
+  // and sd_drawInk a piece; in canvases of one size, and with an ink canvas of another ----
+  {
+    long bad = 0, groups = 0;
+    const int poses[6][2] = {{0, 0}, {20, 45}, {70, -90}, {135, 30}, {-60, 110}, {180, 5}};
+    for (int p = 0; p < 6; ++p)
+      for (int flip = 0; flip < 2; ++flip)
+        for (int sizes = 0; sizes < 2; ++sizes)
+          for (int qi = 0; qi < 2; ++qi) {
+            const SD_Sample q = qi == 0 ? SD_SAMPLE_1 : SD_SAMPLE_2x2;
+            const int16_t iw = (int16_t)(kArmW - (sizes ? 9 : 0)), ih = (int16_t)(kArmH - (sizes ? 5 : 0));
+            SD_Bone b[3];
+            armBones(b, poses[p][0], poses[p][1], flip != 0);
+            SD_Xform world[3];
+            SD_Rig rig(b, world, 3);
+            rig.pose();
+            const int list[3] = {0, 1, 2};
+            OwnedCanvas got(kArmW, kArmH), sil(kArmW, kArmH), ink(iw, ih), wantSil(kArmW, kArmH), wantInk(iw, ih);
+            got.canvas.clear(false);
+            sil.canvas.clear(true);
+            ink.canvas.clear(true);
+            wantSil.canvas.clear(true);
+            wantInk.canvas.clear(true);
+            const bool ok = sd_drawGroup(got.canvas, rig, list, 3, sil.canvas, ink.canvas, q);
+            // the box as the group takes it: every piece's, grown by two, inside the target and both canvases
+            const int w = iw < kArmW ? iw : kArmW, h = ih < kArmH ? ih : kArmH;
+            int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+            for (int k = 0; k < 3; ++k) {
+              float bx0, by0, bx1, by1;
+              sdBox(*b[k].sprite, rig.world(k), bx0, by0, bx1, by1);
+              x0 = k ? (x0 < (int)bx0 ? x0 : (int)bx0) : (int)bx0;
+              y0 = k ? (y0 < (int)by0 ? y0 : (int)by0) : (int)by0;
+              x1 = k ? (x1 > (int)bx1 ? x1 : (int)bx1) : (int)bx1;
+              y1 = k ? (y1 > (int)by1 ? y1 : (int)by1) : (int)by1;
+            }
+            for (int y = y0 - 2 < 0 ? 0 : y0 - 2; y <= (y1 + 2 < h - 1 ? y1 + 2 : h - 1); ++y)
+              for (int x = x0 - 2 < 0 ? 0 : x0 - 2; x <= (x1 + 2 < w - 1 ? x1 + 2 : w - 1); ++x) {
+                wantSil.canvas.plot((int16_t)x, (int16_t)y, false);
+                wantInk.canvas.plot((int16_t)x, (int16_t)y, false);
+              }
+            for (int k = 0; k < 3; ++k) {
+              sd_drawSilhouette(wantSil.canvas, *b[k].sprite, rig.world(k), q);
+              sd_drawInk(wantInk.canvas, *b[k].sprite, rig.world(k), q);
+            }
+            ++groups;
+            if (!ok || memcmp(sil.canvas.buffer(), wantSil.canvas.buffer(), sil.canvas.bytes()) != 0 ||
+                memcmp(ink.canvas.buffer(), wantInk.canvas.buffer(), ink.canvas.bytes()) != 0)
+              ++bad;
+          }
+    CHECK(bad == 0, "the group's scratch canvases differ from each piece drawn into each in %ld of %ld groups", bad, groups);
   }
 }

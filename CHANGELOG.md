@@ -8,6 +8,14 @@ Before 1.0, a minor release may change what an existing sketch must say or what 
 draws; each such change is listed under "Breaking". A change to the sprite layout is a
 new sprite format number, which a header made for the old one refuses at compile time.
 
+## [Unreleased]
+
+### Changed
+
+- **`sd_drawGroup` draws the same pixels in less time.** It clears its box a row's bytes
+  at a time, draws each piece once into both scratch canvases where they are one size,
+  and stamps the outline from the shape's rows as masks (canvases up to 256 px wide).
+
 ## [0.4.0] - 2026-11-23
 
 ### Breaking
